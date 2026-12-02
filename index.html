@@ -1084,7 +1084,7 @@ function weighted(list){
 const rnd = (a,b)=> a + Math.floor(Math.random()*(b-a+1));
 
 
-const APP_VERSION = '19.4';
+const APP_VERSION = '19.5';
 
 /* ══ data shapes ═══════════════════════════════════════════════
    The four records the whole app is built on. Every field here is
@@ -1175,7 +1175,7 @@ const PARA_TYPES = {
     defaults:()=>({kind:'guided', label:'Bag work',
       rounds:1, roundLen:180, breakLen:60,
       source:'mixed', order:'inorder', combos:[], call:'read', pace:1,
-      poolArch:'all', poolOrder:'loose',
+      poolArch:'all', poolOrder:'loose', reps:1,
       groups:{punch:true,kick:true,knee:true,elbow:false,defense:false,clinch:false},
       level:2, min:2, max:4, rest:4, gap:.1}),
     fields:[
@@ -1223,6 +1223,16 @@ const PARA_TYPES = {
          can throw it in seven, so by the second round the voice is
          slower than you are and you are standing still waiting for it.
          Naming it costs under a second; a beep costs none. */
+      /* What gets repeated follows the Draw setting rather than being
+         a choice of its own: keeping blocks together means the unit of
+         the drill is the block, so that is what repeats. Anywhere else
+         the unit is the combo. Two settings that have to agree are one
+         setting with extra steps. */
+      {kind:'slider', key:'reps', label:'Repeat each', min:1, max:10, step:1, def:1,
+       fmt:v=>(+v || 1) === 1 ? 'Once' : (+v) + ' times',
+       when:b=>b.source === 'script' || b.source === 'pool'},
+      {kind:'note', when:b=>(+b.reps || 1) > 1,
+       text:'Called again from the start each time, in full. With Keep blocks together the whole block repeats; otherwise each combo does.'},
       {kind:'chips', key:'call', label:'How to call them',
        when:b=>b.source === 'script' || b.source === 'pool',
        options:[['read','Read them out'],['name','Name them'],['beep','Beep them']]},
@@ -7439,6 +7449,11 @@ function writtenCombos(withArchived, grouped){
    deck is kept against the block rather than rebuilt per round, so a
    long pool is worked all the way through before anything repeats. */
 let deck = [], deckOwner = null, deckSets = false, setQueue = [];
+let lastCard = null, cardLeft = 0;
+/* The combo being repeated, and how many goes it has left. Held
+   against the block so moving to another one starts clean. */
+let repOwner = null, repHold = null, repLeft = 0;
+const repCount = b => Math.max(1, Math.min(10, Math.round(+b.reps || 1)));
 function dealCombo(b){
   /* The deck holds whatever the unit is — a combo, or a whole block's
      worth of them. Dealing is identical either way; only what a card
@@ -7450,9 +7465,17 @@ function dealCombo(b){
   /* The mode is part of the identity: switching it mid-block would
      otherwise leave a deck of the wrong kind of card behind. */
   if(deckOwner !== b || deckSets !== sets){
-    deckOwner = b; deckSets = sets; deck = []; setQueue = [];
+    deckOwner = b; deckSets = sets; deck = []; setQueue = []; lastCard = null; cardLeft = 0;
   }
   if(setQueue.length) return setQueue.shift();
+  /* A block repeat refills the queue from the card already turned
+     rather than turning a new one — the same sequence again, from its
+     first combo. Only reached when blocks are the unit; a combo repeat
+     is held up in callParaCombo, which is the only place that knows
+     about the other sources. */
+  if(sets && cardLeft > 0 && lastCard){
+    cardLeft--; setQueue = lastCard.slice(); return setQueue.shift();
+  }
   if(!deck.length){
     deck = pool.slice();
     for(let i = deck.length - 1; i > 0; i--){
@@ -7462,13 +7485,29 @@ function dealCombo(b){
   }
   const card = deck.pop();
   if(!sets) return card;
+  lastCard = card; cardLeft = repCount(b) - 1;
   setQueue = card.slice();
   return setQueue.shift();
 }
 
 async function callParaCombo(tok, b, n){
   let combo, idx = -1;
-  if(b.source === 'pool'){
+  const reps = repCount(b);
+  /* When blocks are the unit, the repeat belongs to the block and is
+     done inside dealCombo, where the queue is. Everywhere else the
+     unit is the combo, and it is held here. */
+  const byBlock = b.source === 'pool' && b.poolOrder === 'sets';
+
+  if(repOwner !== b){ repOwner = b; repHold = null; repLeft = 0; }
+  /* Whether this call chose a new combo or handed back the one being
+     repeated. The hold must only be re-armed on a fresh choice: arming
+     it whenever the count runs out just re-holds the same combo, which
+     is a loop that never advances. */
+  let picked = true;
+  if(!byBlock && repLeft > 0 && repHold){
+    repLeft--; picked = false;
+    combo = repHold.combo; idx = repHold.idx;
+  } else if(b.source === 'pool'){
     /* idx stays -1, so this is always read out in full. "Combo one" is
        meaningless when one is drawn from everything you have ever
        written — the short calls only make sense against a block's own
@@ -7477,10 +7516,19 @@ async function callParaCombo(tok, b, n){
     combo = ids ? comboFromIds(ids) : buildCombo(b);
   } else if(b.source === 'script' && (b.combos || []).length){
     const list = b.combos;
-    idx = (b.order === 'mix') ? Math.floor(Math.random() * list.length) : n % list.length;
+    /* Divided by the repeat count rather than counted separately, so
+       the running order is right without a second counter to keep in
+       step — and at one repeat it is exactly the arithmetic that was
+       here before. */
+    idx = (b.order === 'mix')
+      ? Math.floor(Math.random() * list.length)
+      : Math.floor(n / reps) % list.length;
     combo = comboFromIds(list[idx]);
   } else {
     combo = buildCombo(b);
+  }
+  if(!byBlock && picked && reps > 1 && combo && combo.length){
+    repHold = {combo, idx}; repLeft = reps - 1;
   }
   if(!combo.length) return wait(400);
   render(combo);
