@@ -1084,7 +1084,7 @@ function weighted(list){
 const rnd = (a,b)=> a + Math.floor(Math.random()*(b-a+1));
 
 
-const APP_VERSION = '19.5';
+const APP_VERSION = '19.6';
 
 /* ══ data shapes ═══════════════════════════════════════════════
    The four records the whole app is built on. Every field here is
@@ -1261,8 +1261,13 @@ const PARA_TYPES = {
        when:b=>b.source !== 'script', after:b=>{ if(b.max < b.min) b.max = b.min; }},
       {kind:'slider', key:'max', label:'Longest combo', min:1, max:8, step:1,
        when:b=>b.source !== 'script', after:b=>{ if(b.min > b.max) b.min = b.max; }},
+      /* The ceiling was 15s, which is a rest number. Raised to 60 so the
+         same slider can hold a work window — call the combo once, then
+         work it for the length of the countdown. Rest and work are not
+         really the same thing and may want splitting later; for now one
+         slider does both and the ceiling is what decides which. */
       {kind:'slider', key:'rest', label:'Rest after each combo',
-       min:1, max:15, step:.5, fmt:v=>v.toFixed(1)+'s'},
+       min:1, max:60, step:.5, fmt:v=>v.toFixed(1)+'s'},
       {kind:'slider', key:'gap', label:'Gap between strikes',
        min:0, max:1, step:.05, fmt:v=>v.toFixed(2)+'s'},
       {kind:'chips', key:'level', label:'Level', type:'number',
@@ -7646,7 +7651,10 @@ async function restAfterCombo(tok, b, len){
      was being paid for. Four moves and under is unchanged; past that it
      grows, capped so a very long one cannot stall the round. */
   const grow = Math.min(2.5, Math.max(1, 1 + ((+len || 0) - 4) * 0.15));
-  const rest = (+b.rest || 4) * grow * 1000;
+  /* Capped since the slider went to 60: 60 x 2.5 is 150s, which is longer
+     than a three-minute round, and the loop below does not watch the round
+     clock. 90s is above anything set on purpose and below any round. */
+  const rest = Math.min((+b.rest || 4) * grow, 90) * 1000;
   const cd = countdown(rest);
   while(goOn(tok) && !cd.done()){
     await wait(80);
