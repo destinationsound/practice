@@ -1097,7 +1097,7 @@ function weighted(list){
 const rnd = (a,b)=> a + Math.floor(Math.random()*(b-a+1));
 
 
-const APP_VERSION = '20.0';
+const APP_VERSION = '20.1';
 
 /* ══ data shapes ═══════════════════════════════════════════════
    The four records the whole app is built on. Every field here is
@@ -3182,6 +3182,42 @@ function cueWav(){
   return URL.createObjectURL(new Blob([buf], {type:'audio/wav'}));
 }
 
+/* ── waking the audio context after speech ─────────────────────
+   Speech does not destroy the AudioContext, it stalls it. The clock
+   stops, so anything booked against it never comes due — and the
+   sounds queue up rather than being lost. Found on the device: ring
+   the bowl, speak, ring the bowl again (silence), then play a beep —
+   and the beep AND the missing bowl both sound, the second one having
+   been waiting the whole time.
+
+   So a media element is what hands the session back. One tick of
+   near-silence after the last word does it, and every bell and chime
+   for the rest of the round arrives on time. Not pure digital zero:
+   a buffer of nothing is the kind of thing a platform is entitled to
+   optimise away, and it is the playing that matters here. */
+let wakeEl = null;
+function wakeAudio(){
+  try{
+    if(!wakeEl){
+      const sr = 8000, n = Math.round(sr * .12), bytes = 44 + n*2;
+      const buf = new ArrayBuffer(bytes), v = new DataView(buf);
+      const tag = (o,s)=>{ for(let i=0;i<s.length;i++) v.setUint8(o+i, s.charCodeAt(i)); };
+      tag(0,'RIFF'); v.setUint32(4, bytes-8, true); tag(8,'WAVE'); tag(12,'fmt ');
+      v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,1,true);
+      v.setUint32(24,sr,true); v.setUint32(28,sr*2,true);
+      v.setUint16(32,2,true); v.setUint16(34,16,true);
+      tag(36,'data'); v.setUint32(40, n*2, true);
+      for(let i=0;i<n;i++) v.setInt16(44+i*2, (i & 1) ? 1 : -1, true);
+      wakeEl = new Audio(URL.createObjectURL(new Blob([buf], {type:'audio/wav'})));
+      wakeEl.preload = 'auto';
+    }
+    try{ if(wakeEl.readyState >= 1) wakeEl.currentTime = 0; }catch(e){}
+    const p = wakeEl.play();
+    if(p && p.catch) p.catch(()=>{});
+  }catch(e){}
+  try{ if(actx && actx.state === 'suspended') actx.resume(); }catch(e){}
+}
+
 let cueEls = null, cueUnlocked = false;
 function cueElements(){
   if(cueEls) return cueEls;
@@ -3198,6 +3234,9 @@ function cueElements(){
 function unlockCue(){
   if(cueUnlocked) return;
   cueUnlocked = true;
+  /* The waker needs a gesture of its own, same as the beeps — it is
+     the one that has to play when no finger is anywhere near. */
+  try{ wakeAudio(); }catch(e){}
   cueElements().forEach(a=>{
     try{
       /* Stopped in the same breath rather than in a .then — the tap
@@ -3699,7 +3738,10 @@ function say(text){
       if(done) return; done = true; clearTimeout(guard);
       speaking = Math.max(0, speaking - 1);
       /* put the category back the moment speech lets go of it */
-      if(!speaking) applyAudioSession();
+      /* The category goes back the moment speech lets go of it — and
+         the context needs waking as well, or it is handed a category
+         it cannot use. */
+      if(!speaking){ applyAudioSession(); wakeAudio(); }
       /* An utterance that returns instantly never sounded. Three in a
          row is the silent switch far more often than a missing voice,
          now that we know speech cannot ignore it. */
