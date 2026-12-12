@@ -518,6 +518,11 @@
       <button class="chip" data-a="ambient" aria-pressed="false">Mix with other audio</button>
     </div>
     <p class="note" id="audioNote"></p>
+    <!-- A sound that will not play is impossible to debug by ear from
+         the other end of a chat. These two report what they did. -->
+    <button class="ghost" id="beepTest">Hear the beep</button>
+    <button class="ghost" id="beepTestOsc">Hear the old beep</button>
+    <p class="note" id="beepReport"></p>
 
     <h2 class="sec">Voice</h2>
     <select id="voicepick" aria-label="Voice"></select>
@@ -1092,7 +1097,7 @@ function weighted(list){
 const rnd = (a,b)=> a + Math.floor(Math.random()*(b-a+1));
 
 
-const APP_VERSION = '19.9';
+const APP_VERSION = '20.0';
 
 /* ══ data shapes ═══════════════════════════════════════════════
    The four records the whole app is built on. Every field here is
@@ -3195,9 +3200,14 @@ function unlockCue(){
   cueUnlocked = true;
   cueElements().forEach(a=>{
     try{
+      /* Stopped in the same breath rather than in a .then — the tap
+         that unlocks is often the same tap that asks for a beep, and
+         an async pause arriving 50ms later silenced the sound it was
+         supposed to be enabling. The rejected promise this produces is
+         AbortError and means nothing. */
       const p = a.play();
-      const rest = ()=>{ try{ a.pause(); a.currentTime = 0; }catch(e){} };
-      if(p && p.then) p.then(rest).catch(()=>{}); else rest();
+      if(p && p.catch) p.catch(()=>{});
+      a.pause(); a.currentTime = 0;
     }catch(e){}
   });
 }
@@ -3208,8 +3218,12 @@ function cue(hits=1){
     let fellBack = false;
     const strike = h => {
       const a = els[h % els.length];
+      /* Rewinding is a convenience and must never cost the sound:
+         iOS throws InvalidStateError on currentTime before the media
+         has metadata, and having that throw inside the same try as
+         play() sent the beep to a fallback that cannot make noise. */
+      try{ if(a.readyState >= 1) a.currentTime = 0; }catch(e){}
       try{
-        a.currentTime = 0;
         const p = a.play();
         /* If the element will not play either, the oscillator is still
            right on every other platform — but only fall back once, or
@@ -4872,6 +4886,46 @@ function paintAudioNote(){
     + ' Spoken callouts follow the ringer switch either way: iOS speech is a separate service a web page cannot set a category for.';
 }
 paintAudioNote();
+
+/* Both beep paths, each reporting what it did rather than leaving a
+   silence to be interpreted from the other end of a chat. The element
+   path is the one that matters now; the oscillator is kept beside it
+   so the two can be compared on one device in one sitting. */
+function beepReport(msg){ el('beepReport').textContent = msg; }
+el('beepTest').addEventListener('click', ()=>{
+  const els = cueElements();
+  if(!els.length) return beepReport('No audio element could be made at all.');
+  const a = els[0];
+  /* Sampled AFTER it has had time to run, not before — whether the
+     playhead actually moved is the only thing that separates "played"
+     from "claimed to play and made no sound". */
+  const after = lead => setTimeout(()=>{
+    beepReport([lead,
+      `unlocked ${cueUnlocked ? 'yes' : 'no'}`,
+      `ready ${a.readyState}/4`,
+      `len ${isFinite(a.duration) ? a.duration.toFixed(2)+'s' : '?'}`,
+      `played to ${a.currentTime.toFixed(2)}s`,
+      a.paused ? 'paused' : 'running',
+      `vol ${a.volume}${a.muted ? ' MUTED' : ''}`,
+      a.error ? 'load error ' + a.error.code : 'no load error',
+      'session ' + (navigator.audioSession ? (G.audioMode || 'playback') : 'unsupported')
+    ].join(' · '));
+  }, 400);
+  try{ if(a.readyState >= 1) a.currentTime = 0; }catch(e){}
+  try{
+    const p = a.play();
+    if(p && p.then) p.then(()=>after('Accepted.')).catch(e=>after('REFUSED ' + (e && e.name) + '.'));
+    else after('No promise.');
+  }catch(e){ after('THREW ' + (e && e.message) + '.'); }
+});
+el('beepTestOsc').addEventListener('click', ()=>{
+  ensureAudio();
+  oscCue(1);
+  beepReport('Oscillator struck · context ' + (actx ? actx.state : 'none')
+    + ' · clock ' + (actx ? actx.currentTime.toFixed(2) : '-')
+    + ' · session ' + (navigator.audioSession ? (G.audioMode || 'playback') : 'unsupported'));
+});
+
 function paintStorageNote(){
   const n = el('storageNote'); if(!n) return;
   const last = G.lastExport
