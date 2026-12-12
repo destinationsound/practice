@@ -1092,7 +1092,7 @@ function weighted(list){
 const rnd = (a,b)=> a + Math.floor(Math.random()*(b-a+1));
 
 
-const APP_VERSION = '19.8';
+const APP_VERSION = '19.9';
 
 /* ══ data shapes ═══════════════════════════════════════════════
    The four records the whole app is built on. Every field here is
@@ -3133,7 +3133,97 @@ let actx = null;
    — two of them would smear into one another and you could not count
    them. This is short enough that three in a row still read as three,
    and pitched to cut through a gym without being shrill. */
+/* ── the beep, as a file rather than an oscillator ─────────────
+   On iOS, speechSynthesis takes the audio session and does not give
+   it back. Once a single word has been spoken the AudioContext is
+   dead for the life of the page: resume() does not revive it, another
+   tap does not revive it, and the context goes on reporting "running"
+   while putting out nothing. Tested on the device — a bowl that plays
+   before the voice test is silent after it, and stays silent however
+   many times it is asked again.
+
+   That is why beeping has never once worked here. A round opens by
+   speaking "Ready", and every bell and beep after that word was
+   already lost. Nothing about the sound was wrong; it had nowhere to
+   come out.
+
+   A media element is a different pipe and is not taken by speech. The
+   sound is the same two partials with the same envelope as the
+   oscillator below — rendered to a WAV in memory at first use, so the
+   app still carries no external resource and still fetches nothing.
+   Three elements because the triple beep overlaps itself: each tone
+   runs 540ms and they are struck 340ms apart. */
+function cueWav(){
+  const sr = 16000, dur = .54, n = Math.round(sr * dur), bytes = 44 + n*2;
+  const buf = new ArrayBuffer(bytes), v = new DataView(buf);
+  const tag = (off, s)=>{ for(let i=0;i<s.length;i++) v.setUint8(off+i, s.charCodeAt(i)); };
+  tag(0,'RIFF'); v.setUint32(4, bytes-8, true); tag(8,'WAVE'); tag(12,'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sr, true); v.setUint32(28, sr*2, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  tag(36,'data'); v.setUint32(40, n*2, true);
+  for(let i=0;i<n;i++){
+    const t = i/sr;
+    /* 8ms up, held at full to 100ms, down to silence by 500ms — the
+       hold is what made the oscillator version audible and it is the
+       same hold here. */
+    const env = t < .008 ? t/.008
+              : t < .10  ? 1
+              : t < .50  ? Math.pow(1e-4, (t-.10)/.40)
+              : 0;
+    const s = (Math.sin(2*Math.PI*640*t)*.55 + Math.sin(2*Math.PI*962*t)*.22) * env;
+    v.setInt16(44 + i*2, Math.max(-1, Math.min(1, s)) * 32767, true);
+  }
+  return URL.createObjectURL(new Blob([buf], {type:'audio/wav'}));
+}
+
+let cueEls = null, cueUnlocked = false;
+function cueElements(){
+  if(cueEls) return cueEls;
+  cueEls = [];
+  try{
+    const src = cueWav();
+    for(let i=0;i<3;i++){ const a = new Audio(src); a.preload = 'auto'; cueEls.push(a); }
+  }catch(e){}
+  return cueEls;
+}
+/* iOS will not play a media element that no gesture has ever started,
+   so each one is started and stopped on the first tap, same as the
+   AudioContext above. */
+function unlockCue(){
+  if(cueUnlocked) return;
+  cueUnlocked = true;
+  cueElements().forEach(a=>{
+    try{
+      const p = a.play();
+      const rest = ()=>{ try{ a.pause(); a.currentTime = 0; }catch(e){} };
+      if(p && p.then) p.then(rest).catch(()=>{}); else rest();
+    }catch(e){}
+  });
+}
+
 function cue(hits=1){
+  const els = cueElements();
+  if(els.length){
+    let fellBack = false;
+    const strike = h => {
+      const a = els[h % els.length];
+      try{
+        a.currentTime = 0;
+        const p = a.play();
+        /* If the element will not play either, the oscillator is still
+           right on every other platform — but only fall back once, or
+           a triple beep becomes six. */
+        if(p && p.catch) p.catch(()=>{ if(!fellBack){ fellBack = true; oscCue(hits); } });
+      }catch(e){ if(!fellBack){ fellBack = true; oscCue(hits); } }
+    };
+    for(let h=0; h<hits; h++) h ? setTimeout(()=>strike(h), h*340) : strike(0);
+    return;
+  }
+  oscCue(hits);
+}
+
+function oscCue(hits=1){
   try{
     if(!actx) return;
     /* The app's own bell, clipped. Same two partials as bell() above,
@@ -3284,6 +3374,7 @@ setInterval(()=>{
    Audio stream that way. The element also never reached the DOM here,
    so this was dead code. The supported route is audioSession.type. */
 function unlockAudio(){
+  unlockCue();
   if(!audioUnlocked){
     audioUnlocked = true;
     ensureAudio();
