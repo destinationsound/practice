@@ -521,7 +521,7 @@
     <!-- A sound that will not play is impossible to debug by ear from
          the other end of a chat. These two report what they did. -->
     <button class="ghost" id="beepTest">Hear the beep</button>
-    <button class="ghost" id="beepTestOsc">Hear the old beep</button>
+    <button class="ghost" id="beepTestOsc">Hear the bell</button>
     <p class="note" id="beepReport"></p>
 
     <h2 class="sec">Voice</h2>
@@ -1097,7 +1097,7 @@ function weighted(list){
 const rnd = (a,b)=> a + Math.floor(Math.random()*(b-a+1));
 
 
-const APP_VERSION = '20.2';
+const APP_VERSION = '21.0';
 
 /* ══ data shapes ═══════════════════════════════════════════════
    The four records the whole app is built on. Every field here is
@@ -3131,209 +3131,134 @@ function setChips(id, test){
   [...c.children].forEach(b=>b.setAttribute('aria-pressed', String(!!test(b))));
 }
 
-/* ══ audio ═════════════════════════════════════════════════════ */
+/* The live context, now used only by the bowl and by sounds booked
+   minutes ahead — never by anything that shares a round with speech. */
 let actx = null;
-/* A tempo cue, not a bell. The bowl above rings for a second and a
-   half, which is right for the end of a round and useless for "go now"
-   — two of them would smear into one another and you could not count
-   them. This is short enough that three in a row still read as three,
-   and pitched to cut through a gym without being shrill. */
-/* ── the beep, as a file rather than an oscillator ─────────────
-   On iOS, speechSynthesis takes the audio session and does not give
-   it back. Once a single word has been spoken the AudioContext is
-   dead for the life of the page: resume() does not revive it, another
-   tap does not revive it, and the context goes on reporting "running"
-   while putting out nothing. Tested on the device — a bowl that plays
-   before the voice test is silent after it, and stays silent however
-   many times it is asked again.
 
-   That is why beeping has never once worked here. A round opens by
-   speaking "Ready", and every bell and beep after that word was
-   already lost. Nothing about the sound was wrong; it had nowhere to
-   come out.
+/* ══ sound ═════════════════════════════════════════════════════
+   Everything that has to share the device with the voice is a
+   rendered sample played through a media element. None of it touches
+   an AudioContext.
 
-   A media element is a different pipe and is not taken by speech. The
-   sound is the same two partials with the same envelope as the
-   oscillator below — rendered to a WAV in memory at first use, so the
-   app still carries no external resource and still fetches nothing.
-   Three elements because the triple beep overlaps itself: each tone
-   runs 540ms and they are struck 340ms apart. */
-function cueWav(){
-  const sr = 16000, dur = .54, n = Math.round(sr * dur), bytes = 44 + n*2;
+   The reason is worth writing down, because it looked like five
+   different bugs. On iOS, speechSynthesis takes the audio session and
+   does not hand it back. The AudioContext does not die — it stalls.
+   Its clock stops, so anything booked against that clock never comes
+   due, and the sounds queue up silently until something else
+   reactivates the session, at which point the backlog falls out at
+   once. Found on the device: ring the bowl, speak, ring the bowl
+   again (silence), then play a beep — and the beep AND the stuck bowl
+   both sound, the second having been waiting the whole time.
+
+   So bells and beeps have been unreliable for as long as there have
+   been callouts, and the behaviour looked random because which sound
+   won depended on what had been tapped last and in what order. Three
+   AudioContexts, two media elements and a speech service were all
+   negotiating for one session, and three different places were
+   setting its category.
+
+   A media element is not in that fight: it carries its own audio, it
+   is not booked against a clock that can stop, and speech does not
+   take it.
+
+   What stays on the AudioContext is everything booked minutes ahead
+   — the meditation bowls, the rest chime between sets, the writing
+   chime. Those need a clock that survives a page going quiet, and
+   they live in modules that never speak. Speech now shares the device
+   with samples and nothing else. */
+
+const SND_RATE = 22050;
+
+/* Additive synthesis written out by hand rather than rendered through
+   an OfflineAudioContext, so building a sound needs no audio session
+   of any kind and can happen before the first tap. */
+function renderWav(secs, voice){
+  const n = Math.round(SND_RATE * secs), bytes = 44 + n*2;
   const buf = new ArrayBuffer(bytes), v = new DataView(buf);
-  const tag = (off, s)=>{ for(let i=0;i<s.length;i++) v.setUint8(off+i, s.charCodeAt(i)); };
+  const tag = (o,s)=>{ for(let i=0;i<s.length;i++) v.setUint8(o+i, s.charCodeAt(i)); };
   tag(0,'RIFF'); v.setUint32(4, bytes-8, true); tag(8,'WAVE'); tag(12,'fmt ');
-  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
-  v.setUint32(24, sr, true); v.setUint32(28, sr*2, true);
-  v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,1,true);
+  v.setUint32(24,SND_RATE,true); v.setUint32(28,SND_RATE*2,true);
+  v.setUint16(32,2,true); v.setUint16(34,16,true);
   tag(36,'data'); v.setUint32(40, n*2, true);
-  for(let i=0;i<n;i++){
-    const t = i/sr;
-    /* 8ms up, held at full to 100ms, down to silence by 500ms — the
-       hold is what made the oscillator version audible and it is the
-       same hold here. */
-    const env = t < .008 ? t/.008
-              : t < .10  ? 1
-              : t < .50  ? Math.pow(1e-4, (t-.10)/.40)
-              : 0;
-    const s = (Math.sin(2*Math.PI*640*t)*.55 + Math.sin(2*Math.PI*962*t)*.22) * env;
-    v.setInt16(44 + i*2, Math.max(-1, Math.min(1, s)) * 32767, true);
-  }
+  for(let i=0;i<n;i++)
+    v.setInt16(44 + i*2, Math.max(-1, Math.min(1, voice(i/SND_RATE))) * 32767, true);
   return URL.createObjectURL(new Blob([buf], {type:'audio/wav'}));
 }
 
-/* ── waking the audio context after speech ─────────────────────
-   Speech does not destroy the AudioContext, it stalls it. The clock
-   stops, so anything booked against it never comes due — and the
-   sounds queue up rather than being lost. Found on the device: ring
-   the bowl, speak, ring the bowl again (silence), then play a beep —
-   and the beep AND the missing bowl both sound, the second one having
-   been waiting the whole time.
+/* 8ms up so it reads as struck rather than faded in, then a fall to
+   silence. `hold` keeps it at full first, and leaving that out is why
+   two earlier beeps could not be heard: an exponential straight down
+   spends nearly all its energy in the first few milliseconds, which
+   measures as a fine peak and sounds like nothing. */
+const struck = (hold, fall) => t =>
+  t < .008 ? t/.008
+  : t < hold ? 1
+  : t < fall ? Math.pow(1e-4, (t-hold)/(fall-hold))
+  : 0;
 
-   So a media element is what hands the session back. One tick of
-   near-silence after the last word does it, and every bell and chime
-   for the rest of the round arrives on time. Not pure digital zero:
-   a buffer of nothing is the kind of thing a platform is entitled to
-   optimise away, and it is the playing that matters here. */
-let wakeEl = null;
-function wakeAudio(){
-  try{
-    if(!wakeEl){
-      const sr = 8000, n = Math.round(sr * .12), bytes = 44 + n*2;
-      const buf = new ArrayBuffer(bytes), v = new DataView(buf);
-      const tag = (o,s)=>{ for(let i=0;i<s.length;i++) v.setUint8(o+i, s.charCodeAt(i)); };
-      tag(0,'RIFF'); v.setUint32(4, bytes-8, true); tag(8,'WAVE'); tag(12,'fmt ');
-      v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,1,true);
-      v.setUint32(24,sr,true); v.setUint32(28,sr*2,true);
-      v.setUint16(32,2,true); v.setUint16(34,16,true);
-      tag(36,'data'); v.setUint32(40, n*2, true);
-      for(let i=0;i<n;i++) v.setInt16(44+i*2, (i & 1) ? 1 : -1, true);
-      wakeEl = new Audio(URL.createObjectURL(new Blob([buf], {type:'audio/wav'})));
-      wakeEl.preload = 'auto';
-    }
-    try{ if(wakeEl.readyState >= 1) wakeEl.currentTime = 0; }catch(e){}
-    const p = wakeEl.play();
-    if(p && p.catch) p.catch(()=>{});
-  }catch(e){}
-  try{ if(actx && actx.state === 'suspended') actx.resume(); }catch(e){}
-}
+/* The same two partials in both, so the beep is audibly this app's
+   bell rather than a borrowed blip. The bell rings on; the cue is the
+   same strike clipped, because three of a 1.5s bell smear together
+   and cannot be counted. */
+const twoPartials = (env, a, b) => t =>
+  (Math.sin(2*Math.PI*640*t)*a + Math.sin(2*Math.PI*962*t)*b) * env(t);
 
-let cueEls = null, cueUnlocked = false;
-function cueElements(){
-  if(cueEls) return cueEls;
-  cueEls = [];
-  try{
-    const src = cueWav();
-    for(let i=0;i<3;i++){ const a = new Audio(src); a.preload = 'auto'; cueEls.push(a); }
-  }catch(e){}
-  return cueEls;
-}
-/* iOS will not play a media element that no gesture has ever started,
-   so each one is started and stopped on the first tap, same as the
-   AudioContext above. */
-function unlockCue(){
-  if(cueUnlocked) return;
-  cueUnlocked = true;
-  /* The waker needs a gesture of its own, same as the beeps — it is
-     the one that has to play when no finger is anywhere near. */
-  try{ wakeAudio(); }catch(e){}
-  cueElements().forEach(a=>{
+const SOUNDS = {
+  bell: {secs:1.60, voice:twoPartials(struck(.008, 1.50), .30, .12), pool:3},
+  cue:  {secs: .54, voice:twoPartials(struck(.100,  .50), .55, .22), pool:3}
+};
+
+/* A pool per sound, because strikes overlap: they are struck 340ms
+   apart and a bell runs 1.6s, so one element replaying itself would
+   cut off the strike before it. */
+function soundPool(name){
+  const s = SOUNDS[name];
+  if(!s.els){
+    s.els = [];
     try{
-      /* Stopped in the same breath rather than in a .then — the tap
-         that unlocks is often the same tap that asks for a beep, and
-         an async pause arriving 50ms later silenced the sound it was
-         supposed to be enabling. The rejected promise this produces is
-         AbortError and means nothing. */
+      const url = renderWav(s.secs, s.voice);
+      for(let i=0;i<s.pool;i++){ const a = new Audio(url); a.preload = 'auto'; s.els.push(a); }
+    }catch(e){}
+  }
+  return s.els;
+}
+
+let soundUnlocked = false;
+/* iOS will not play an element that no gesture has ever started, and
+   the stop has to come in the same breath as the start — an async
+   pause arriving 50ms later silenced the very sound it was enabling. */
+function unlockSound(){
+  if(soundUnlocked) return;
+  soundUnlocked = true;
+  Object.keys(SOUNDS).forEach(name=>soundPool(name).forEach(a=>{
+    try{
       const p = a.play();
       if(p && p.catch) p.catch(()=>{});
       a.pause(); a.currentTime = 0;
     }catch(e){}
-  });
+  }));
 }
 
-function cue(hits=1){
-  const els = cueElements();
-  if(els.length){
-    let fellBack = false;
-    const strike = h => {
-      const a = els[h % els.length];
-      /* Rewinding is a convenience and must never cost the sound:
-         iOS throws InvalidStateError on currentTime before the media
-         has metadata, and having that throw inside the same try as
-         play() sent the beep to a fallback that cannot make noise. */
-      try{ if(a.readyState >= 1) a.currentTime = 0; }catch(e){}
-      try{
-        const p = a.play();
-        /* If the element will not play either, the oscillator is still
-           right on every other platform — but only fall back once, or
-           a triple beep becomes six. */
-        if(p && p.catch) p.catch(()=>{ if(!fellBack){ fellBack = true; oscCue(hits); } });
-      }catch(e){ if(!fellBack){ fellBack = true; oscCue(hits); } }
-    };
-    for(let h=0; h<hits; h++) h ? setTimeout(()=>strike(h), h*340) : strike(0);
-    return;
-  }
-  oscCue(hits);
+function playSound(name, hits=1, apart=340){
+  const els = soundPool(name);
+  if(!els.length) return;
+  const go = h => {
+    const a = els[h % els.length];
+    /* Rewinding is a convenience and must never cost the sound: iOS
+       throws on currentTime before the media has metadata, and having
+       that throw share a try with play() is how a beep went missing
+       with no error to show for it. */
+    try{ if(a.readyState >= 1) a.currentTime = 0; }catch(e){}
+    try{ const p = a.play(); if(p && p.catch) p.catch(()=>{}); }catch(e){}
+  };
+  for(let h=0; h<hits; h++) h ? setTimeout(()=>go(h), h*apart) : go(0);
 }
 
-function oscCue(hits=1){
-  try{
-    if(!actx) return;
-    /* The app's own bell, clipped. Same two partials as bell() above,
-       same envelope shape — only the decay is a fifth of the length.
-
-       It is not simply bell() because the bell's counts already mean
-       something: one strike opens a round, two close it. A combo cued
-       with one or two full strikes would be the same sound as the
-       round structure it sits inside. Shortening it keeps the sound
-       recognisably this app's while making it a different event.
-
-       And it is not the thin 988Hz blip I tried first, which was
-       generated correctly and simply could not be heard — 120ms of one
-       bare tone is below what a phone speaker renders as a sound you
-       notice across a room. */
-    /* The hold at full gain is the whole trick, and leaving it out is
-       why the first two attempts could not be heard. An exponential
-       ramp straight down spends almost all its energy in the first few
-       milliseconds — rendered and measured, the 280ms version carried
-       half the bell's energy over its first 300ms and was audible for
-       0.16s against the bell's 0.91s. It peaked HIGHER than the bell,
-       which is what made it look fine: peak amplitude says nothing
-       about whether a short sound is loud. Holding the peak for 100ms
-       before letting it fall puts the energy back. */
-    for(let h=0; h<hits; h++){
-      [640, 962].forEach((f,i)=>{
-        const o = actx.createOscillator(), g = actx.createGain();
-        const t0 = actx.currentTime + h*0.34;
-        const pk = i ? 0.22 : 0.55;
-        o.type = 'sine'; o.frequency.value = f;
-        g.gain.setValueAtTime(0.0001, t0);
-        g.gain.exponentialRampToValueAtTime(pk, t0+0.008);
-        g.gain.setValueAtTime(pk, t0+0.10);
-        g.gain.exponentialRampToValueAtTime(0.0001, t0+0.50);
-        o.connect(g).connect(audioOut());
-        o.start(t0); o.stop(t0+0.54);
-      });
-    }
-  }catch(e){}
-}
-function bell(hits=1){
-  try{
-    if(!actx) return;
-    for(let h=0;h<hits;h++){
-      [640, 962].forEach((f,i)=>{
-        const o = actx.createOscillator(), g = actx.createGain();
-        const t0 = actx.currentTime + h*0.34;
-        o.type='sine'; o.frequency.value=f;
-        g.gain.setValueAtTime(0.0001,t0);
-        g.gain.exponentialRampToValueAtTime(i?0.12:0.3, t0+0.008);
-        g.gain.exponentialRampToValueAtTime(0.0001, t0+1.5);
-        o.connect(g).connect(audioOut());
-        o.start(t0); o.stop(t0+1.6);
-      });
-    }
-  }catch(e){}
-}
+/* One strike opens a round, two close it; the cue is the tempo beep,
+   one to start a repeat and three to end the last of them. */
+function bell(hits=1){ playSound('bell', hits); }
+function cue(hits=1){ playSound('cue', hits); }
 
 /* ══ singing bowl ══════════════════════════════════════════════
    A struck bowl is inharmonic — the partials are not whole multiples
@@ -3427,19 +3352,15 @@ setInterval(()=>{
    Audio stream that way. The element also never reached the DOM here,
    so this was dead code. The supported route is audioSession.type. */
 function unlockAudio(){
-  unlockCue();
-  if(!audioUnlocked){
-    audioUnlocked = true;
-    ensureAudio();
-    try{                                  // some builds only start on first output
-      const g = actx.createGain();
-      g.gain.value = 0.0001;
-      g.connect(audioOut());
-      const o = actx.createOscillator();
-      o.connect(g); o.start(); o.stop(actx.currentTime + 0.01);
-    }catch(e){}
-    return;
-  }
+  unlockSound();
+  /* A context is no longer opened here. Bells and beeps are samples,
+     and the only things still needing a live one are booked minutes
+     ahead — each of which begins with a tap of its own and calls
+     ensureAudio() then. So a bag-work session never opens a context
+     at all, and a sit that follows it gets one speech has never
+     touched. Before this, the first tap of anything opened a context
+     that the first callout then stalled, and it stayed stalled for
+     the life of the page. */
   try{ if(actx && actx.state === 'suspended') actx.resume(); }catch(e){}
 }
 /* every tap, not just the first — iOS suspends an idle context and only
@@ -3447,11 +3368,25 @@ function unlockAudio(){
 ['pointerdown','touchstart','click'].forEach(ev=>
   document.addEventListener(ev, unlockAudio, {capture:true, passive:true}));
 
+/* Whoever needs the context opens it, and opens it from a tap. The
+   silent blip moved here from unlockAudio with it: some builds only
+   start a context on its first output, so the thing that creates one
+   is the thing that has to prime it. */
 function ensureAudio(){
   applyAudioSession();
   try{
     actx = actx || new (window.AudioContext||window.webkitAudioContext)();
     if(actx.state === 'suspended') actx.resume();
+    if(!audioUnlocked){
+      audioUnlocked = true;
+      try{
+        const g = actx.createGain();
+        g.gain.value = 0.0001;
+        g.connect(audioOut());
+        const o = actx.createOscillator();
+        o.connect(g); o.start(); o.stop(actx.currentTime + 0.01);
+      }catch(e){}
+    }
   }catch(e){}
   return actx;
 }
@@ -3738,10 +3673,10 @@ function say(text){
       if(done) return; done = true; clearTimeout(guard);
       speaking = Math.max(0, speaking - 1);
       /* put the category back the moment speech lets go of it */
-      /* The category goes back the moment speech lets go of it — and
-         the context needs waking as well, or it is handed a category
-         it cannot use. */
-      if(!speaking){ applyAudioSession(); wakeAudio(); }
+      /* The category goes back the moment speech lets go of it.
+         Nothing else is needed now: bells and beeps are samples and
+         were never waiting on the context speech had taken. */
+      if(!speaking) applyAudioSession();
       /* An utterance that returns instantly never sounded. Three in a
          row is the silent switch far more often than a missing voice,
          now that we know speech cannot ignore it. */
@@ -3769,7 +3704,12 @@ function primeSpeech(){
     if(voice) u.voice = voice;
     speechSynthesis.speak(u);
     speechSynthesis.resume();
-    ensureAudio();
+    /* No ensureAudio() here any more. This runs at the start of a bag
+       work session, and opening a context in the same breath as the
+       first utterance is precisely how one got stalled for the rest
+       of the page's life. Nothing in a round needs it: the bells and
+       beeps are samples. */
+    unlockSound();
   }catch(e){}
 }
 
@@ -4929,21 +4869,19 @@ function paintAudioNote(){
 }
 paintAudioNote();
 
-/* Both beep paths, each reporting what it did rather than leaving a
-   silence to be interpreted from the other end of a chat. The element
-   path is the one that matters now; the oscillator is kept beside it
-   so the two can be compared on one device in one sitting. */
+/* The two sounds, each reporting what it did rather than leaving a
+   silence to be interpreted from the other end of a chat. */
 function beepReport(msg){ el('beepReport').textContent = msg; }
-el('beepTest').addEventListener('click', ()=>{
-  const els = cueElements();
+function soundCheck(name, label){
+  const els = soundPool(name);
   if(!els.length) return beepReport('No audio element could be made at all.');
   const a = els[0];
-  /* Sampled AFTER it has had time to run, not before — whether the
+  /* Read AFTER it has had time to run, not before — whether the
      playhead actually moved is the only thing that separates "played"
      from "claimed to play and made no sound". */
   const after = lead => setTimeout(()=>{
-    beepReport([lead,
-      `unlocked ${cueUnlocked ? 'yes' : 'no'}`,
+    beepReport([label + ': ' + lead,
+      `unlocked ${soundUnlocked ? 'yes' : 'no'}`,
       `ready ${a.readyState}/4`,
       `len ${isFinite(a.duration) ? a.duration.toFixed(2)+'s' : '?'}`,
       `played to ${a.currentTime.toFixed(2)}s`,
@@ -4951,22 +4889,17 @@ el('beepTest').addEventListener('click', ()=>{
       `vol ${a.volume}${a.muted ? ' MUTED' : ''}`,
       a.error ? 'load error ' + a.error.code : 'no load error',
       'session ' + (navigator.audioSession ? (G.audioMode || 'playback') : 'unsupported')
-    ].join(' · '));
-  }, 400);
+    ].join(' \u00b7 '));
+  }, Math.round(SOUNDS[name].secs*1000) + 150);
   try{ if(a.readyState >= 1) a.currentTime = 0; }catch(e){}
   try{
     const p = a.play();
-    if(p && p.then) p.then(()=>after('Accepted.')).catch(e=>after('REFUSED ' + (e && e.name) + '.'));
-    else after('No promise.');
-  }catch(e){ after('THREW ' + (e && e.message) + '.'); }
-});
-el('beepTestOsc').addEventListener('click', ()=>{
-  ensureAudio();
-  oscCue(1);
-  beepReport('Oscillator struck · context ' + (actx ? actx.state : 'none')
-    + ' · clock ' + (actx ? actx.currentTime.toFixed(2) : '-')
-    + ' · session ' + (navigator.audioSession ? (G.audioMode || 'playback') : 'unsupported'));
-});
+    if(p && p.then) p.then(()=>after('accepted')).catch(e=>after('REFUSED ' + (e && e.name)));
+    else after('no promise');
+  }catch(e){ after('THREW ' + (e && e.message)); }
+}
+el('beepTest').addEventListener('click', ()=>soundCheck('cue', 'Beep'));
+el('beepTestOsc').addEventListener('click', ()=>soundCheck('bell', 'Bell'));
 
 function paintStorageNote(){
   const n = el('storageNote'); if(!n) return;
@@ -5106,7 +5039,7 @@ el('test').addEventListener('click', ()=>{
        the context gets woken again afterwards — so testing the voice
        here used to leave every bell in the app stalled, and the test
        could not show the repair that a real round performs. */
-    const released = ()=>{ try{ applyAudioSession(); wakeAudio(); }catch(e){} };
+    const released = ()=>{ try{ applyAudioSession(); }catch(e){} };
     u.onend = ()=>{ released(); note.textContent = Date.now()-t0 < 300
       ? 'Accepted but silent. Open this file directly in Safari — voice is often blocked in an embedded preview.'
       : 'Voice is working.'; };
@@ -8760,6 +8693,12 @@ function stop(){
   gen++;
   playing = false;
   clearInterval(watch); watch = 0;
+  /* This module forces the category to playback so it survives a
+     locked screen, and used not to put it back — so a night of white
+     noise quietly changed what the Sound setting meant for everything
+     afterwards, until the next callout happened to reset it. One
+     owner for the category: whoever changes it, changes it back. */
+  try{ applyAudioSession(); }catch(e){}
   const dying = nsrc, ctxDying = nctx;
   /* A linear ramp rather than setTargetAtTime, because setTarget only
      approaches zero — at the 800ms teardown it is still a few percent
