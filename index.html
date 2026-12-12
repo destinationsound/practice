@@ -329,6 +329,14 @@
   .strike .t{font-family:var(--display);font-weight:700;text-transform:uppercase;line-height:.98;font-size:calc(clamp(2rem,10.5vw,4.6rem) * var(--fit,1));}
   .strike.def .t{color:var(--text-dim);font-weight:600;font-style:italic;}
   .strike.def.on .t{color:var(--danger);}
+  /* A timed block left the stage empty, so the only countdown was the
+     17px one in the header — unreadable from across a garage with the
+     phone on a bench. Same number, at the size the empty space allows.
+     Tabular figures because a proportional 1 makes the whole clock
+     twitch sideways once a second. */
+  .bigclock{font-family:var(--display);font-weight:700;line-height:.86;
+    text-align:center;font-variant-numeric:tabular-nums;
+    font-size:clamp(4rem,34vw,14rem);color:var(--text);}
   .foot{padding:0 18px calc(18px + env(safe-area-inset-bottom));flex:none;}
   .rope{height:2px;background:var(--line);margin-bottom:16px;position:relative;overflow:hidden;}
   .rope i{position:absolute;inset:0;transform-origin:left;transform:scaleX(0);background:var(--accent);display:block;}
@@ -1084,7 +1092,7 @@ function weighted(list){
 const rnd = (a,b)=> a + Math.floor(Math.random()*(b-a+1));
 
 
-const APP_VERSION = '19.6';
+const APP_VERSION = '19.8';
 
 /* ══ data shapes ═══════════════════════════════════════════════
    The four records the whole app is built on. Every field here is
@@ -1235,11 +1243,11 @@ const PARA_TYPES = {
        text:'Called again from the start each time, in full. With Keep blocks together the whole block repeats; otherwise each combo does.'},
       {kind:'chips', key:'call', label:'How to call them',
        when:b=>b.source === 'script' || b.source === 'pool',
-       options:[['read','Read them out'],['name','Name them'],['beep','Beep them']]},
+       options:[['read','Read them out'],['name','Name them'],['beep','Read, then beep']]},
       {kind:'note', when:b=>b.source === 'pool',
-       text:'Beep them is the free-callout drill: the beep sets the pace and you pick the combo yourself, with one on screen if you blank. Naming has nothing to name from a whole library, so it reads out.'},
+       text:'Read, then beep reads the combo out, then paces your repeats with a beep each time round and three at the end. Naming has nothing to name from a whole library, so it reads out.'},
       {kind:'note', when:b=>b.source === 'script',
-       text:'Read them out while a combo is new. Once you know it, Name them calls “combo one”, and Beep them just counts it out — one beep for the first, two for the second. Both leave the working time to you.'},
+       text:'Read them out while a combo is new. Once you know it, Name them calls “combo one” and leaves the working time to you. Read, then beep reads it in full, then beeps each repeat — one beep to start each one, three when it is time to move on. It needs Repeat each above 1 to have anything to beep.'},
       /* With the voice gone, nothing fills the time the combo takes, so
          the window has to be bought instead of borrowed — and a
          ten-move combo needs more of it than a seven-move one. Scaling
@@ -1285,7 +1293,7 @@ const PARA_TYPES = {
       /* How they are called only shows when it is not the default —
          a row that says "read out" on every block teaches nothing. */
       const how = (b.source === 'script' && b.call && b.call !== 'read')
-        ? ` · ${b.call === 'beep' ? 'beeped' : 'named'}` : '';
+        ? ` · ${b.call === 'beep' ? 'read + beeps' : 'named'}` : '';
       return `Bag work · ${r} · ${b.source === 'script'
         ? `${n} combo${n === 1 ? '' : 's'}${how}` : SRC_NAME[b.source] || 'Mixed'}`;
     },
@@ -3886,9 +3894,14 @@ go().addEventListener('click', ()=>{
   start();
 });
 el('pauseBtn').addEventListener('click', ()=>{
-  if(window.onCircuitPause) setTimeout(()=>onCircuitPause(!paused), 0);
   if(!running) return;
   const to = !paused;
+  /* `!paused` used to be read inside the timeout, which fires after
+     setPaused has already flipped it — so the circuit got the opposite
+     of what happened and the jump list appeared on resume instead of on
+     pause. The deferral is still wanted; the value has to be the one
+     captured here. */
+  if(window.onCircuitPause) setTimeout(()=>onCircuitPause(to), 0);
   setPaused(to);
   el('pauseBtn').textContent = to ? 'Resume' : 'Pause';
   el('phase').textContent = to ? 'Paused' : (lastPhase || 'Working');
@@ -7385,12 +7398,26 @@ TYPES.muaythai.runParagraphs = async function(tok){
     } else {
       el('statusL').textContent = 'Go';
       const span = (+b.secs || 60) * 1000;
-      el('clock').textContent = fmt(Math.round(span/1000));
+      /* Rebuilt rather than written once, because pausing replaces the
+         stage with the jump list and unpausing clears it — so the big
+         clock has to be able to come back on its own. Left alone while
+         paused so it does not fight that list for the space. */
+      const bigClock = s => {
+        const t = fmt(s);
+        el('clock').textContent = t;
+        if(paused) return;
+        let n = stage().querySelector('.bigclock');
+        if(!n){ stage().innerHTML = '<div class="bigclock"></div>';
+                n = stage().querySelector('.bigclock'); }
+        if(n.textContent !== t) n.textContent = t;
+      };
+      bigClock(Math.round(span/1000));
       await holdFor(tok, span, (left, all)=>{
-        el('clock').textContent = fmt(Math.round(left/1000));
+        bigClock(Math.round(left/1000));
         setRopeAt(left/all);
       });
       setRopeAt(0);
+      stage().innerHTML = '';
     }
     if(!alive(tok)) return;
     if(jumpTo !== null){ i = jumpTo; continue; }
@@ -7556,24 +7583,37 @@ async function callParaCombo(tok, b, n){
      one, so a blank moment has somewhere to look. Naming does not
      work there — "combo twenty-three" of everything you have ever
      written is a number, not a cue — so it reads out instead. */
-  const poolBeep = b.source === 'pool' && b.call === 'beep';
-  if(poolBeep || (idx >= 0 && (b.call === 'name' || b.call === 'beep'))){
+  /* Beeping stopped being a way of CALLING a combo and became what
+     happens after one. A beep cannot tell you which combo it is — in
+     earbuds at the bag it carries no identity at all — so standing it
+     in for the call meant working a combo you had not been told. Now
+     the first time through is read out in full and only the repeats
+     are beeped: the words say what to do, the beeps hold the tempo
+     while you do it again. `picked` already knows which this is, so
+     the whole change rides on a flag that was there for the loop bug.
+
+     Naming is untouched; it still names and still works a window. */
+  const beepRep = b.call === 'beep' && !picked;
+
+  if(idx >= 0 && b.call === 'name'){
     await gate();
     if(!goOn(tok)) return;
-    if(b.call === 'beep') cue(poolBeep ? 1 : idx + 1);
-    else await say('Combo ' + (idx + 1));
+    await say('Combo ' + (idx + 1));
     if(!goOn(tok)) return;
-    const work = Math.max(1, combo.length * (+b.pace || 1)) * 1000;
-    el('statusL').textContent = 'Throw it';
-    const wc = countdown(work);
-    while(goOn(tok) && !wc.done()){
-      await wait(80);
-      el('statusR').textContent = (wc.left()/1000).toFixed(1);
-      setRopeAt(wc.left()/work);
-    }
+    return workWindow(tok, b, combo.length, 'Throw it');
+  }
+
+  if(beepRep){
+    await gate();
     if(!goOn(tok)) return;
-    el('statusR').textContent = '';
-    setRopeAt(0);
+    cue(1);
+    const of = reps - repLeft;
+    if(!await workWindow(tok, b, combo.length, `Again · ${of} of ${reps}`)) return;
+    /* Three at the end of the last one, so the final run can be cut
+       short rather than discovered to be over. A single beep is the
+       pace; three is the door. */
+    if(repLeft > 0) return;
+    cue(3);
     return restAfterCombo(tok, b, combo.length);
   }
 
@@ -7613,6 +7653,10 @@ async function callParaCombo(tok, b, n){
     }
   }
   highlight(-1);
+  /* In beep mode the repeats follow straight on from the read, so the
+     rest belongs after the last of them rather than between a combo
+     and its own echo. Every other mode rests where it always did. */
+  if(b.call === 'beep' && repLeft > 0) return;
   return restAfterCombo(tok, b, combo.length);
 }
 
@@ -7643,6 +7687,25 @@ function phraseEnds(combo, i, lastBreak){
 
 /* Lifted out so both deliveries end the same way — the reset between
    combos is the same reset whether the combo was read or beeped. */
+/* The silent stretch you work in: named combos had one, beeped repeats
+   need the same one, and it was about to be a second copy of the same
+   eight lines. Returns false if the round ended underneath it, so the
+   caller can give up without re-checking. */
+async function workWindow(tok, b, len, label){
+  const work = Math.max(1, len * (+b.pace || 1)) * 1000;
+  el('statusL').textContent = label;
+  const wc = countdown(work);
+  while(goOn(tok) && !wc.done()){
+    await wait(80);
+    el('statusR').textContent = (wc.left()/1000).toFixed(1);
+    setRopeAt(wc.left()/work);
+  }
+  if(!goOn(tok)) return false;
+  el('statusR').textContent = '';
+  setRopeAt(0);
+  return true;
+}
+
 async function restAfterCombo(tok, b, len){
   el('statusL').textContent = 'Reset';
   /* Recovery in proportion to what you just did. A flat rest gave the
