@@ -1097,7 +1097,7 @@ function weighted(list){
 const rnd = (a,b)=> a + Math.floor(Math.random()*(b-a+1));
 
 
-const APP_VERSION = '20.1';
+const APP_VERSION = '20.2';
 
 /* ══ data shapes ═══════════════════════════════════════════════
    The four records the whole app is built on. Every field here is
@@ -5102,10 +5102,15 @@ el('test').addEventListener('click', ()=>{
     const u = new SpeechSynthesisUtterance([BY_KEY.jab, BY_KEY.cross, BY_KEY.rearBody].map(t=>spoken(t,L)).join(', '));
     u.rate = G.rate; u.pitch = G.pitch; if(voice) u.voice = voice;
     const t0 = Date.now();
-    u.onend = ()=>{ note.textContent = Date.now()-t0 < 300
+    /* This button speaks without going through say(), which is where
+       the context gets woken again afterwards — so testing the voice
+       here used to leave every bell in the app stalled, and the test
+       could not show the repair that a real round performs. */
+    const released = ()=>{ try{ applyAudioSession(); wakeAudio(); }catch(e){} };
+    u.onend = ()=>{ released(); note.textContent = Date.now()-t0 < 300
       ? 'Accepted but silent. Open this file directly in Safari — voice is often blocked in an embedded preview.'
       : 'Voice is working.'; };
-    u.onerror = ()=>{ note.textContent = 'Voice was blocked here. Open the file directly in Safari.'; };
+    u.onerror = ()=>{ released(); note.textContent = 'Voice was blocked here. Open the file directly in Safari.'; };
     speechSynthesis.speak(u); speechSynthesis.resume();
     note.textContent = 'Listening for output…';
   }catch(e){ note.textContent = 'Speech is unavailable in this browser.'; }
