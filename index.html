@@ -1106,7 +1106,7 @@ function weighted(list){
 const rnd = (a,b)=> a + Math.floor(Math.random()*(b-a+1));
 
 
-const APP_VERSION = '21.1';
+const APP_VERSION = '21.2';
 
 /* ══ data shapes ═══════════════════════════════════════════════
    The four records the whole app is built on. Every field here is
@@ -3303,6 +3303,46 @@ function playSound(name, hits=1, apart=340){
   for(let h=0; h<hits; h++) h ? setTimeout(()=>go(h), h*apart) : go(0);
 }
 
+/* ── keeping the output warm ───────────────────────────────────
+   The log from the device says the elements are accepted and ready
+   and then produce nothing: "accepted / SILENT ct 0.00 ready 4", over
+   and over, through a whole round. So a media element does not escape
+   the audio session after all — it is handed the session, the session
+   is not active, and it plays into nothing.
+
+   The tell is which strikes DID sound. Almost always the second or
+   third of a triple, struck 340ms and 680ms after the first, never
+   the first. The first play wakes the output and arrives too late to
+   be heard; the ones behind it land on an output that is already
+   awake. The same shape appears in play() itself, which normally
+   resolves in 20ms and takes 800ms whenever the output has gone cold.
+
+   So the output has to be kept awake for the length of a session.
+   One looping, all-but-silent element does it — the media-element
+   equivalent of the silent buffer that keeps an AudioContext from
+   idling. Dithered rather than digital zero: a buffer of zeroes is
+   the kind of thing a platform may skip entirely, and it is the
+   playing that matters. */
+let keepEl = null;
+function keepOutputWarm(on){
+  try{
+    if(on){
+      if(!keepEl){
+        keepEl = new Audio(renderWav(1.0, ()=> 0.00004 * (Math.random()*2 - 1)));
+        keepEl.loop = true;
+      }
+      if(keepEl.paused){
+        alog('warm', 'on');
+        const p = keepEl.play();
+        if(p && p.catch) p.catch(e=>alog('warm', 'REFUSED ' + (e && e.name)));
+      }
+    } else if(keepEl && !keepEl.paused){
+      alog('warm', 'off');
+      keepEl.pause();
+    }
+  }catch(e){ alog('warm', 'threw'); }
+}
+
 /* One strike opens a round, two close it; the cue is the tempo beep,
    one to start a repeat and three to end the last of them. */
 function bell(hits=1){ playSound('bell', hits); }
@@ -3755,6 +3795,9 @@ function say(text){
 function primeSpeech(){
   try{
     applyAudioSession();          // declare the category before any audio starts
+    /* Started here because this runs inside the tap that begins a
+       session, and a looping element needs a gesture like any other. */
+    keepOutputWarm(true);
     if(!('speechSynthesis' in window)) return;
     speechSynthesis.cancel();
     pickVoice();
@@ -3914,6 +3957,7 @@ function start(){
 function stop(){
   running = false;
   runToken++;                 // retire any loop still suspended
+  keepOutputWarm(false);      // let the output idle again between sessions
   setPaused(false);
   cancelWaits();
   el('pauseBtn').hidden = true;
