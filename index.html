@@ -1116,7 +1116,7 @@ function weighted(list){
 const rnd = (a,b)=> a + Math.floor(Math.random()*(b-a+1));
 
 
-const APP_VERSION = '21.6';
+const APP_VERSION = '22.0';
 
 /* ══ data shapes ═══════════════════════════════════════════════
    The four records the whole app is built on. Every field here is
@@ -1616,7 +1616,7 @@ const summaryOf = ex => ex.logOnly ? 'Logged by hand'
 
 /* ══ storage ═══════════════════════════════════════════════════ */
 const K_GLOBAL='practice.global.v1', K_EX='practice.exercises.v1', K_SESSIONS='practice.sessions.v1';
-let G = {sort:'recent', rate:.95, pitch:1, callouts:'words', voiceURI:null, units:'lb', audioMode:'ambient', tempoKind:'beep', lastExport:null, folded:{}};
+let G = {sort:'recent', rate:.95, pitch:1, callouts:'words', voiceURI:null, units:'lb', audioMode:'ambient', tempoKind:'voice', lastExport:null, folded:{}};
 let exercises = [], sessions = [];
 
 /* Anything that escapes a handler lands here, on screen, with the line
@@ -2574,6 +2574,11 @@ function renderHome(){
      A second key, because the first was already spent moving the other
      way and a device that has seen it would never be migrated again. */
   if(!G.audioPlayback){ G.audioMode = 'playback'; G.audioPlayback = 1; saveGlobal(); }
+  /* Moved to spoken markers once, because the device logs showed the
+     beep cannot arrive on time here — it is 150-500ms late every
+     time, which is longer than the beep lasts. One tap in Settings
+     puts it back for anyone it does work for. */
+  if(!G.tempoMoved){ G.tempoKind = 'voice'; G.tempoMoved = 1; saveGlobal(); }
   /* Clinch left the defence group in 17.5. A paragraph saved before
      that has no clinch key at all, and an absent key reads as off — so
      without this, every node with defence on would quietly stop calling
@@ -3835,8 +3840,14 @@ function say(text){
        speech that was still going and cut it off to say the next
        thing. onend is reliable again now that the queue is kept to
        one utterance, so a longer net costs nothing when things work
-       and stops the clipping when the voice is just slow. */
-    const guard = setTimeout(fin, 2500 + text.length * 120);
+       and stops the clipping when the voice is just slow.
+
+       Raised again after the log showed "jab" — three letters —
+       taking 2.96s and being cut off by a 2.86s net. It was slow
+       because a beep had just played and speech was waiting to get
+       the output back. The net has to clear the worst case, not the
+       normal one. */
+    const guard = setTimeout(fin, 3500 + text.length * 150);
     /* Logged with how it ended and how long it took: an utterance
        that returns in 5ms did not speak, and one that ends on the
        guard rather than onend means the speech service never called
@@ -7763,23 +7774,25 @@ TYPES.muaythai.runParagraphs = async function(tok){
   stop();
 };
 
-/* A bell rung in the same breath as a callout never sounds. Measured
-   on the device: the output takes about 550ms to wake, and every bell
-   in the log had speech starting 20-30ms behind it — so the voice took
-   the output while the bell was still coming up, and the strike was
-   either lost outright or began half a second late into a round that
-   had already been announced.
+/* Bells are gone from a session, by choice, and the reasoning is
+   worth keeping because it is not obvious.
 
-   So the bell gets the output to itself first, and the words wait.
-   Long enough for the strike to be heard, not so long that a round
-   feels like it starts twice. Two strikes need the extra 340ms the
-   second one is struck at. */
+   A bell is not expensive as a sound. It is expensive because it
+   makes the page take the audio output, and on iOS the system speech
+   service has to take it back afterwards — about half a second of
+   handover each way. The cost shows up in the voice, not in the bell:
+   measured on the device, "Rest" takes 1828ms when a bell precedes it
+   and "jab" takes 616ms when nothing does. A one-word announcement
+   running three times long is the bell's bill, paid by the callout.
+
+   So a session is now spoken from end to end: one audio owner, no
+   handovers, nothing to arbitrate. bell() still exists and still
+   works — Settings uses it — but nothing in a round rings any more.
+
+   What was here before: ring() struck the bell, waited 650ms for the
+   output to wake, then spoke. It worked, and it still cost the second
+   it was trying to hide. */
 async function ring(tok, hits, text){
-  bell(hits);
-  /* Measured on the device rather than guessed: the strike begins
-     about 500ms after it is asked for. 650 lets it be heard without
-     making every block change feel like it stalls. */
-  await wait(hits > 1 ? 1000 : 650);
   if(tok !== undefined && !alive(tok)) return;
   if(text) await say(text);
 }
