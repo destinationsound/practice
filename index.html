@@ -1116,7 +1116,7 @@ function weighted(list){
 const rnd = (a,b)=> a + Math.floor(Math.random()*(b-a+1));
 
 
-const APP_VERSION = '21.5';
+const APP_VERSION = '21.6';
 
 /* ══ data shapes ═══════════════════════════════════════════════
    The four records the whole app is built on. Every field here is
@@ -3829,7 +3829,14 @@ function say(text){
         el('statusL').textContent = 'No voice — check the silent switch';
       resolve();
     };
-    const guard = setTimeout(fin, 1200 + text.length * 90);
+    /* The guard exists for an utterance whose onend never comes. It
+       was also, accidentally, a deadline: the log has "Bag work"
+       taking 2711ms against a guard of 1920, so the app gave up on
+       speech that was still going and cut it off to say the next
+       thing. onend is reliable again now that the queue is kept to
+       one utterance, so a longer net costs nothing when things work
+       and stops the clipping when the voice is just slow. */
+    const guard = setTimeout(fin, 2500 + text.length * 120);
     /* Logged with how it ended and how long it took: an utterance
        that returns in 5ms did not speak, and one that ends on the
        guard rather than onend means the speech service never called
@@ -7769,7 +7776,10 @@ TYPES.muaythai.runParagraphs = async function(tok){
    second one is struck at. */
 async function ring(tok, hits, text){
   bell(hits);
-  await wait(hits > 1 ? 1250 : 900);
+  /* Measured on the device rather than guessed: the strike begins
+     about 500ms after it is asked for. 650 lets it be heard without
+     making every block change feel like it stalls. */
+  await wait(hits > 1 ? 1000 : 650);
   if(tok !== undefined && !alive(tok)) return;
   if(text) await say(text);
 }
