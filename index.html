@@ -1116,7 +1116,7 @@ function weighted(list){
 const rnd = (a,b)=> a + Math.floor(Math.random()*(b-a+1));
 
 
-const APP_VERSION = '21.4';
+const APP_VERSION = '21.5';
 
 /* ══ data shapes ═══════════════════════════════════════════════
    The four records the whole app is built on. Every field here is
@@ -7656,8 +7656,7 @@ TYPES.muaythai.runParagraphs = async function(tok){
       live.blocks[i].count  = +b.target || 0;
     }
     phase(`${where(i)}${b.label}`);
-    bell(1);
-    await say(b.label);
+    await ring(tok, 1, b.label);
     if(!alive(tok)) return;
     if(jumpTo !== null){ i = jumpTo; continue; }
 
@@ -7681,7 +7680,7 @@ TYPES.muaythai.runParagraphs = async function(tok){
         if(total > 1)
           phase(`${where(i)}${b.label} · round ${r}${
             isFinite(total) ? ' of ' + total : ''}`);
-        if(r > 1){ bell(1); await say(`Round ${r}`); if(!alive(tok)) return; }
+        if(r > 1){ await ring(tok, 1, `Round ${r}`); if(!alive(tok)) return; }
         el('statusL').textContent = 'Throw it';
         /* The clock runs on its own ticker rather than being updated once
            per combo — a combo takes several seconds, and the countdown
@@ -7706,11 +7705,10 @@ TYPES.muaythai.runParagraphs = async function(tok){
         live.rounds++;
         if(jumpTo !== null) break;
         if(r < total && alive(tok)){
-          bell(2);
           phase('Rest');
           stage().innerHTML = '';
           el('statusL').textContent = 'Next round in';
-          await say('Rest');
+          await ring(tok, 2, 'Rest');
           if(!alive(tok)) return;
           const brk = countdown((+b.breakLen || 60) * 1000);
           ticker('circuit', ()=>{ el('clock').textContent = fmt(brk.secs()); }, 200, {whilePaused:true});
@@ -7754,10 +7752,27 @@ TYPES.muaythai.runParagraphs = async function(tok){
     i++;
   }
   if(!alive(tok)) return;
-  bell(2);
-  await say('Session complete. Good work.');
+  await ring(tok, 2, 'Session complete. Good work.');
   stop();
 };
+
+/* A bell rung in the same breath as a callout never sounds. Measured
+   on the device: the output takes about 550ms to wake, and every bell
+   in the log had speech starting 20-30ms behind it — so the voice took
+   the output while the bell was still coming up, and the strike was
+   either lost outright or began half a second late into a round that
+   had already been announced.
+
+   So the bell gets the output to itself first, and the words wait.
+   Long enough for the strike to be heard, not so long that a round
+   feels like it starts twice. Two strikes need the extra 340ms the
+   second one is struck at. */
+async function ring(tok, hits, text){
+  bell(hits);
+  await wait(hits > 1 ? 1250 : 900);
+  if(tok !== undefined && !alive(tok)) return;
+  if(text) await say(text);
+}
 
 /* Your own combos get called as written; every other source goes to the
    engine with this paragraph's own settings. */
