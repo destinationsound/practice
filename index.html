@@ -1116,7 +1116,7 @@ function weighted(list){
 const rnd = (a,b)=> a + Math.floor(Math.random()*(b-a+1));
 
 
-const APP_VERSION = '21.3';
+const APP_VERSION = '21.4';
 
 /* ══ data shapes ═══════════════════════════════════════════════
    The four records the whole app is built on. Every field here is
@@ -3282,33 +3282,56 @@ function alog(what, detail){
   if(AUDIO_LOG.length > 400) AUDIO_LOG.shift();
 }
 
+let soundTurn = 0;
 function playSound(name, hits=1, apart=340){
   const els = soundPool(name);
   if(!els.length){ alog(name, 'NO ELEMENTS'); return; }
   alog(name, 'asked x' + hits + (speaking ? ' (speaking)' : ''));
+  /* Rotated across calls, not just within one. Every single strike
+     used to land on element 0 and every single strike was silent,
+     while elements 1 and 2 — which only ever play as the second and
+     third of a triple — sounded every time they were asked. That is
+     either a warm-up effect or something stuck about one element,
+     and rotating tells the two apart at no cost. */
+  const base = soundTurn;
+  soundTurn = (soundTurn + hits) % els.length;
   const go = h => {
-    const a = els[h % els.length];
+    const a = els[(base + h) % els.length];
     /* Rewinding is a convenience and must never cost the sound: iOS
        throws on currentTime before the media has metadata, and having
        that throw share a try with play() is how a beep went missing
        with no error to show for it. */
     try{ if(a.readyState >= 1) a.currentTime = 0; }catch(e){}
-    const tag = name + '#' + h;
+    const tag = name + '#' + ((base + h) % els.length);
     try{
       const p = a.play();
       if(p && p.then) p.then(()=>alog(tag, 'accepted'))
                        .catch(e=>alog(tag, 'REFUSED ' + (e && e.name)));
       else alog(tag, 'no promise');
     }catch(e){ alog(tag, 'THREW ' + (e && e.message)); }
-    /* Did it make a sound, or only agree to? */
+    /* Did it make a sound, or only agree to? Sampled twice, because
+       one sample at 300ms cannot tell "never played" from "started
+       400ms late" — and a tempo beep that arrives 400ms late is the
+       stutter, not silence. The second look settles which. */
+    let seen = false;
     setTimeout(()=>{
-      const moved = a.currentTime;
-      alog(tag, (moved > 0.05 ? 'sounded' : 'SILENT')
-        + ' ct ' + moved.toFixed(2)
-        + ' ready ' + a.readyState
-        + (a.muted ? ' MUTED' : '')
-        + (a.error ? ' err' + a.error.code : ''));
+      if(a.currentTime > 0.05){
+        seen = true;
+        alog(tag, 'sounded ct ' + a.currentTime.toFixed(2) + ' ready ' + a.readyState);
+      }
     }, 300);
+    /* The second look only speaks up when the first found nothing,
+       and then only to say which kind of nothing it was. A sound that
+       has simply finished reads as its own full length by now, which
+       is not lateness — reporting that as late was wrong. */
+    setTimeout(()=>{
+      if(seen) return;
+      const moved = a.currentTime;
+      alog(tag, moved <= 0.05
+        ? 'NEVER PLAYED ready ' + a.readyState
+          + (a.muted ? ' MUTED' : '') + (a.error ? ' err' + a.error.code : '')
+        : 'LATE START ct ' + moved.toFixed(2) + ' — began after 300ms');
+    }, 1000);
   };
   for(let h=0; h<hits; h++) h ? setTimeout(()=>go(h), h*apart) : go(0);
 }
