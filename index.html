@@ -528,6 +528,16 @@
     <button class="ghost" id="beepTest">Hear the beep</button>
     <button class="ghost" id="beepTestOsc">Hear the bell</button>
     <p class="note" id="beepReport"></p>
+    <h2 class="sec">Tempo marker</h2>
+    <div class="chips" id="tempoKind">
+      <button class="chip" data-k="beep" aria-pressed="true">Beep</button>
+      <button class="chip" data-k="voice" aria-pressed="false">Spoken</button>
+    </div>
+    <p class="note">What marks each repeat in “Read, then beep”. A beep is
+      cleaner, but on iOS a sound effect and a callout cannot reliably share
+      the output — spoken markers ride the same channel as the callouts, so
+      they always arrive.</p>
+
     <button class="ghost" id="logShow">Show audio log</button>
     <button class="ghost" id="logCopy">Copy log</button>
     <button class="ghost" id="logClear">Clear log</button>
@@ -1106,7 +1116,7 @@ function weighted(list){
 const rnd = (a,b)=> a + Math.floor(Math.random()*(b-a+1));
 
 
-const APP_VERSION = '21.2';
+const APP_VERSION = '21.3';
 
 /* ══ data shapes ═══════════════════════════════════════════════
    The four records the whole app is built on. Every field here is
@@ -1606,7 +1616,7 @@ const summaryOf = ex => ex.logOnly ? 'Logged by hand'
 
 /* ══ storage ═══════════════════════════════════════════════════ */
 const K_GLOBAL='practice.global.v1', K_EX='practice.exercises.v1', K_SESSIONS='practice.sessions.v1';
-let G = {sort:'recent', rate:.95, pitch:1, callouts:'words', voiceURI:null, units:'lb', audioMode:'ambient', lastExport:null, folded:{}};
+let G = {sort:'recent', rate:.95, pitch:1, callouts:'words', voiceURI:null, units:'lb', audioMode:'ambient', tempoKind:'beep', lastExport:null, folded:{}};
 let exercises = [], sessions = [];
 
 /* Anything that escapes a handler lands here, on screen, with the line
@@ -3303,7 +3313,16 @@ function playSound(name, hits=1, apart=340){
   for(let h=0; h<hits; h++) h ? setTimeout(()=>go(h), h*apart) : go(0);
 }
 
-/* ── keeping the output warm ───────────────────────────────────
+/* ── keeping the output warm — RETIRED, kept as a record ───────
+   This did not work and is no longer called. The device refused it
+   outright: "warm REFUSED AbortError", 400ms in, killed by the first
+   bell. Which is itself the most useful thing learned all day — a
+   second element starting is enough to abort the first, so these
+   elements are not independent pipes at all. They are one output
+   being handed around, and speech is holding it.
+
+   The original reasoning follows, because it was sound and only the
+   platform disagreed. ── keeping the output warm ───────────────────
    The log from the device says the elements are accepted and ready
    and then produce nothing: "accepted / SILENT ct 0.00 ready 4", over
    and over, through a whole round. So a media element does not escape
@@ -3346,7 +3365,17 @@ function keepOutputWarm(on){
 /* One strike opens a round, two close it; the cue is the tempo beep,
    one to start a repeat and three to end the last of them. */
 function bell(hits=1){ playSound('bell', hits); }
-function cue(hits=1){ playSound('cue', hits); }
+/* The tempo marker. A beep is the better sound and the worse
+   channel: on iOS it has to take an output that speech is already
+   holding, and the log says it loses that argument nine times in
+   ten. Spoken markers lose the sound and win the channel — they
+   queue behind the callout like any other utterance and arrive when
+   they are meant to. Three beeps becomes the thing three beeps
+   meant. */
+function cue(hits=1){
+  if(G.tempoKind === 'voice'){ say(hits >= 3 ? 'last one' : 'go'); return; }
+  playSound('cue', hits);
+}
 
 /* ══ singing bowl ══════════════════════════════════════════════
    A struck bowl is inharmonic — the partials are not whole multiples
@@ -3786,6 +3815,22 @@ function say(text){
       + (Date.now()-t0) + 'ms'); fin(); };
     u.onerror = e=>{ alog('say', 'ERROR ' + ((e && e.error) || '?')); fin(); };
     speaking++;
+    /* Only one utterance is ever allowed to be live.
+       iOS fires onend late or not at all — the log has one arriving
+       46 seconds afterwards — so the guard timer is what actually
+       moves the app on, and everything the guard released early was
+       still sitting in the speech queue when the next move was
+       called. The queue grew for the rest of the round, so the
+       callouts came out of a backlog: silence, then the last ten
+       seconds of commentary at once. Cancelling first keeps the
+       voice current. The call being made now matters; the one it
+       replaces has already been overtaken. */
+    try{
+      if(speechSynthesis.speaking || speechSynthesis.pending){
+        alog('speech', 'cancel (backlog)');
+        speechSynthesis.cancel();
+      }
+    }catch(e){}
     alog('say', 'start "' + text.slice(0,20) + '"');
     speechSynthesis.speak(u);
     speechSynthesis.resume();
@@ -3795,9 +3840,6 @@ function say(text){
 function primeSpeech(){
   try{
     applyAudioSession();          // declare the category before any audio starts
-    /* Started here because this runs inside the tap that begins a
-       session, and a looping element needs a gesture like any other. */
-    keepOutputWarm(true);
     if(!('speechSynthesis' in window)) return;
     speechSynthesis.cancel();
     pickVoice();
@@ -3957,7 +3999,6 @@ function start(){
 function stop(){
   running = false;
   runToken++;                 // retire any loop still suspended
-  keepOutputWarm(false);      // let the output idle again between sessions
   setPaused(false);
   cancelWaits();
   el('pauseBtn').hidden = true;
@@ -5048,6 +5089,12 @@ function paintStorageNote(){
 }
 paintStorageNote();
 askPersistentStorage().then(paintStorageNote);
+setChips('tempoKind', b=>b.dataset.k === (G.tempoKind || 'beep'));
+el('tempoKind').addEventListener('click', e=>{
+  const b = e.target.closest('.chip'); if(!b) return;
+  setChips('tempoKind', x=>x === b);
+  G.tempoKind = b.dataset.k; saveGlobal();
+});
 el('audioMode').addEventListener('click', e=>{
   const b = e.target.closest('.chip'); if(!b) return;
   setChips('audioMode', x=>x === b);
