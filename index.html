@@ -1116,7 +1116,7 @@ function weighted(list){
 const rnd = (a,b)=> a + Math.floor(Math.random()*(b-a+1));
 
 
-const APP_VERSION = '22.0';
+const APP_VERSION = '22.1';
 
 /* ══ data shapes ═══════════════════════════════════════════════
    The four records the whole app is built on. Every field here is
@@ -5155,6 +5155,7 @@ function paintDrift(){
 el('testSched').addEventListener('click', ()=>{
   try{
     unlockAudio();
+    ensureAudio();
     bowl(actx.currentTime + 3, 0.7, null);
     el('testSched').textContent = 'Listening… 3s';
     setTimeout(()=>{ el('testSched').textContent = 'Test a bell 3 seconds from now'; }, 3600);
@@ -6303,6 +6304,13 @@ function startRest(item, owner){
   cancelBowl(restChime); restChime = null;
   try{
     unlockAudio();
+    /* Opens the context. It used to exist already because the first
+       tap anywhere created one, but that was removed so a bag-work
+       round could never stall a context it did not need. Everything
+       that books a chime on the audio clock now has to ask for the
+       clock. Without this, bowl() returns at its own `if(!actx)` and
+       the rest timer finishes in silence. */
+    ensureAudio();
     applyAudioSession();    // callouts may have left the category elsewhere
     audioHold(true);        // immediately, rather than on the next sweep
     restAudioT = actx.currentTime;
@@ -6365,6 +6373,7 @@ el('restAdd').addEventListener('click', ()=>{
   paintRest();
   cancelBowl(restChime);
   try{
+    ensureAudio();
     restChimeAt = actx.currentTime + restCd.left()/1000;
     restChime = bowl(restChimeAt, 0.7, null);
   }catch(e){}
@@ -6689,6 +6698,7 @@ function startWriteTimer(){
   cancelBowl(writeChime); writeChime = null;
   try{
     unlockAudio();
+    ensureAudio();                   // nothing else opens the context now
     applyAudioSession();             // callouts may have moved the category
     audioHold(true);                 // immediately, not on the next sweep
     writeAudioT = actx.currentTime;
