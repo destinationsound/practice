@@ -334,6 +334,11 @@
      phone on a bench. Same number, at the size the empty space allows.
      Tabular figures because a proportional 1 makes the whole clock
      twitch sideways once a second. */
+  /* The log is read on a phone: small, monospaced so the columns
+     line up, and scrollable rather than endless. */
+  #logOut{font-family:ui-monospace,Menlo,monospace;font-size:11px;line-height:1.45;
+    white-space:pre-wrap;max-height:46vh;overflow:auto;margin-top:8px;
+    -webkit-user-select:text;user-select:text;}
   .bigclock{font-family:var(--display);font-weight:700;line-height:.86;
     text-align:center;font-variant-numeric:tabular-nums;
     font-size:clamp(4rem,34vw,14rem);color:var(--text);}
@@ -523,6 +528,10 @@
     <button class="ghost" id="beepTest">Hear the beep</button>
     <button class="ghost" id="beepTestOsc">Hear the bell</button>
     <p class="note" id="beepReport"></p>
+    <button class="ghost" id="logShow">Show audio log</button>
+    <button class="ghost" id="logCopy">Copy log</button>
+    <button class="ghost" id="logClear">Clear log</button>
+    <pre class="note" id="logOut"></pre>
 
     <h2 class="sec">Voice</h2>
     <select id="voicepick" aria-label="Voice"></select>
@@ -1097,7 +1106,7 @@ function weighted(list){
 const rnd = (a,b)=> a + Math.floor(Math.random()*(b-a+1));
 
 
-const APP_VERSION = '21.0';
+const APP_VERSION = '21.1';
 
 /* ══ data shapes ═══════════════════════════════════════════════
    The four records the whole app is built on. Every field here is
@@ -3240,9 +3249,33 @@ function unlockSound(){
   }));
 }
 
+/* ── the audio log ─────────────────────────────────────────────
+   A sound that never arrives leaves no trace, which is why this has
+   been so hard to pin down from the other end of a chat: silence
+   looks the same whether the sound was refused, stalled, played into
+   a muted output, or never asked for. So every strike now records
+   what was asked for, what the element did about it, and — the part
+   that matters — whether the playhead actually moved afterwards.
+   That last one is the difference between "it played" and "it said
+   it played and made no sound", which cannot be told apart by ear.
+
+   Always on rather than behind a switch: the behaviour is
+   intermittent, so a log you have to remember to turn on first is a
+   log you do not have when it happens. Memory only, capped, never
+   saved. */
+const AUDIO_LOG = [];
+let audioLogT0 = 0;
+function alog(what, detail){
+  if(!audioLogT0) audioLogT0 = Date.now();
+  AUDIO_LOG.push(((Date.now()-audioLogT0)/1000).toFixed(2).padStart(7)
+    + '  ' + what + (detail ? '  ' + detail : ''));
+  if(AUDIO_LOG.length > 400) AUDIO_LOG.shift();
+}
+
 function playSound(name, hits=1, apart=340){
   const els = soundPool(name);
-  if(!els.length) return;
+  if(!els.length){ alog(name, 'NO ELEMENTS'); return; }
+  alog(name, 'asked x' + hits + (speaking ? ' (speaking)' : ''));
   const go = h => {
     const a = els[h % els.length];
     /* Rewinding is a convenience and must never cost the sound: iOS
@@ -3250,7 +3283,22 @@ function playSound(name, hits=1, apart=340){
        that throw share a try with play() is how a beep went missing
        with no error to show for it. */
     try{ if(a.readyState >= 1) a.currentTime = 0; }catch(e){}
-    try{ const p = a.play(); if(p && p.catch) p.catch(()=>{}); }catch(e){}
+    const tag = name + '#' + h;
+    try{
+      const p = a.play();
+      if(p && p.then) p.then(()=>alog(tag, 'accepted'))
+                       .catch(e=>alog(tag, 'REFUSED ' + (e && e.name)));
+      else alog(tag, 'no promise');
+    }catch(e){ alog(tag, 'THREW ' + (e && e.message)); }
+    /* Did it make a sound, or only agree to? */
+    setTimeout(()=>{
+      const moved = a.currentTime;
+      alog(tag, (moved > 0.05 ? 'sounded' : 'SILENT')
+        + ' ct ' + moved.toFixed(2)
+        + ' ready ' + a.readyState
+        + (a.muted ? ' MUTED' : '')
+        + (a.error ? ' err' + a.error.code : ''));
+    }, 300);
   };
   for(let h=0; h<hits; h++) h ? setTimeout(()=>go(h), h*apart) : go(0);
 }
@@ -3274,7 +3322,11 @@ let medGain = null;
    with the switch. It has to be set inside the tap that starts audio. */
 function applyAudioSession(){
   try{
-    if(navigator.audioSession) navigator.audioSession.type = G.audioMode || 'playback';
+    if(navigator.audioSession){
+      const t = G.audioMode || 'playback';
+      if(navigator.audioSession.type !== t) alog('session', t);
+      navigator.audioSession.type = t;
+    }
   }catch(e){}
 }
 const audioSessionSupported = ()=> typeof navigator !== 'undefined' && !!navigator.audioSession;
@@ -3686,8 +3738,15 @@ function say(text){
       resolve();
     };
     const guard = setTimeout(fin, 1200 + text.length * 90);
-    u.onend = fin; u.onerror = fin;
+    /* Logged with how it ended and how long it took: an utterance
+       that returns in 5ms did not speak, and one that ends on the
+       guard rather than onend means the speech service never called
+       back, which is a different fault with the same silence. */
+    u.onend = ()=>{ alog('say', 'end "' + text.slice(0,20) + '" '
+      + (Date.now()-t0) + 'ms'); fin(); };
+    u.onerror = e=>{ alog('say', 'ERROR ' + ((e && e.error) || '?')); fin(); };
     speaking++;
+    alog('say', 'start "' + text.slice(0,20) + '"');
     speechSynthesis.speak(u);
     speechSynthesis.resume();
   });
@@ -3860,7 +3919,7 @@ function stop(){
   el('pauseBtn').hidden = true;
   el('blockNav').hidden = true;
   if(window.releaseBlockWait) releaseBlockWait();
-  try{ speechSynthesis.cancel(); }catch(e){}
+  try{ alog('speech', 'cancel (stop)'); speechSynthesis.cancel(); }catch(e){}
   stopClock();
   setRope(0,0);
   go().textContent = 'Start'; go().classList.remove('stop');
@@ -3992,7 +4051,7 @@ el('pauseBtn').addEventListener('click', ()=>{
   setPaused(to);
   el('pauseBtn').textContent = to ? 'Resume' : 'Pause';
   el('phase').textContent = to ? 'Paused' : (lastPhase || 'Working');
-  if(to){ try{ speechSynthesis.cancel(); }catch(e){} }
+  if(to){ try{ alog('speech', 'cancel (pause)'); speechSynthesis.cancel(); }catch(e){} }
 });
 /* It used to end and SAVE, which is what the Stop button is for. */
 wireDiscard('quit', ()=>{
@@ -4000,6 +4059,11 @@ wireDiscard('quit', ()=>{
   live = null;
   backToExercise();
 });
+/* Backgrounding is worth a line of its own: iOS freezes timers and
+   can take the audio session away, so a gap in the log with a hide
+   either side of it is an explanation rather than a mystery. */
+document.addEventListener('visibilitychange', ()=>
+  alog('app', document.visibilityState));
 document.addEventListener('visibilitychange', async ()=>{
   if(document.visibilityState === 'visible' && running && navigator.wakeLock && !wakeLock){
     try{ wakeLock = await navigator.wakeLock.request('screen'); }catch(e){}
@@ -4900,6 +4964,31 @@ function soundCheck(name, label){
 }
 el('beepTest').addEventListener('click', ()=>soundCheck('cue', 'Beep'));
 el('beepTestOsc').addEventListener('click', ()=>soundCheck('bell', 'Bell'));
+
+/* The log, readable on the phone and copyable off it. Newest last,
+   because the interesting part is usually what happened just before
+   the silence. */
+function paintLog(){
+  const out = el('logOut');
+  out.textContent = AUDIO_LOG.length
+    ? AUDIO_LOG.slice(-120).join('\n')
+    : 'Nothing logged yet. Run a round, then come back.';
+}
+el('logShow').addEventListener('click', paintLog);
+el('logClear').addEventListener('click', ()=>{
+  AUDIO_LOG.length = 0; audioLogT0 = 0; paintLog();
+});
+el('logCopy').addEventListener('click', async ()=>{
+  const text = 'BETR ' + APP_VERSION + ' audio log\n' + AUDIO_LOG.join('\n');
+  try{ await navigator.clipboard.writeText(text); el('logOut').textContent = 'Copied.'; }
+  catch(e){
+    /* Clipboard needs permission that a home-screen app does not
+       always have, so fall back to showing it selectable. */
+    paintLog();
+    try{ const r = document.createRange(); r.selectNodeContents(el('logOut'));
+         const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); }catch(e2){}
+  }
+});
 
 function paintStorageNote(){
   const n = el('storageNote'); if(!n) return;
